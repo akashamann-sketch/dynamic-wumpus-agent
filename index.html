@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Simple Wumpus Logic Agent</title>
+
+  <style>
+    body {
+      font-family: Arial;
+      background: #f2f2f2;
+      padding: 20px;
+      text-align: center;
+    }
+
+    .main {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    #grid {
+      display: grid;
+      gap: 5px;
+      background: #222;
+      padding: 5px;
+    }
+
+    .cell {
+      width: 80px;
+      height: 80px;
+      background: gray;
+      color: black;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      white-space: pre-line;
+      font-weight: bold;
+      border-radius: 5px;
+    }
+
+    .agent {
+      background: dodgerblue;
+      color: white;
+    }
+
+    .safe {
+      background: lightgreen;
+    }
+
+    .danger {
+      background: lightcoral;
+    }
+
+    .panel {
+      background: white;
+      padding: 15px;
+      width: 350px;
+      text-align: left;
+      border-radius: 8px;
+    }
+
+    button, input {
+      padding: 8px;
+      margin: 5px;
+    }
+
+    #log {
+      background: #eee;
+      padding: 10px;
+      height: 180px;
+      overflow-y: auto;
+      font-size: 14px;
+    }
+  </style>
+</head>
+
+<body>
+
+<h1>Dynamic Wumpus Logic Agent</h1>
+<p>Simple AI agent using Propositional Logic and Resolution Refutation</p>
+
+<div>
+  Rows:
+  <input id="rows" type="number" value="4" min="3" max="6">
+
+  Columns:
+  <input id="cols" type="number" value="4" min="3" max="6">
+
+  <button onclick="startGame()">Start New Game</button>
+  <button onclick="moveAgent()">Move Agent</button>
+</div>
+
+<div class="main">
+  <div id="grid"></div>
+
+  <div class="panel">
+    <h3>Dashboard</h3>
+    <p><b>Agent Position:</b> <span id="agentPos">-</span></p>
+    <p><b>Current Percept:</b> <span id="percepts">-</span></p>
+    <p><b>Resolution Steps:</b> <span id="steps">0</span></p>
+    <p><b>KB Clauses:</b> <span id="kbSize">0</span></p>
+
+    <h3>Color Meaning</h3>
+    <p>Blue = Agent</p>
+    <p>Green = Safe cell</p>
+    <p>Gray = Unknown cell</p>
+    <p>Red = Danger proven by logic</p>
+
+    <h3>Reasoning Log</h3>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+/*
+====================================================
+BASIC VARIABLES
+====================================================
+*/
+
+let rows = 4;
+let cols = 4;
+
+let agent = { r: 1, c: 1 };
+let wumpus = { r: 1, c: 1 };
+
+let pits = new Set();
+let visited = new Set();
+let safe = new Set();
+let danger = new Set();
+
+let KB = [];
+let resolutionSteps = 0;
+
+
+/*
+====================================================
+SMALL HELPER FUNCTIONS
+====================================================
+*/
+
+function key(r, c) {
+  return r + "," + c;
+}
+
+function P(r, c) {
+  return "P_" + r + "_" + c;   // Pit symbol
+}
+
+function W(r, c) {
+  return "W_" + r + "_" + c;   // Wumpus symbol
+}
+
+function B(r, c) {
+  return "B_" + r + "_" + c;   // Breeze symbol
+}
+
+function S(r, c) {
+  return "S_" + r + "_" + c;   // Stench symbol
+}
+
+function NOT(x) {
+  if (x.startsWith("¬")) {
+    return x.substring(1);
+  }
+  return "¬" + x;
+}
+
+function addClause(clause) {
+  KB.push([...new Set(clause)]);
+}
+
+function neighbors(r, c) {
+  let cells = [];
+
+  let moves = [
+    [r + 1, c],
+    [r - 1, c],
+    [r, c + 1],
+    [r, c - 1]
+  ];
+
+  for (let m of moves) {
+    let nr = m[0];
+    let nc = m[1];
+
+    if (nr >= 1 && nr <= rows && nc >= 1 && nc <= cols) {
+      cells.push({ r: nr, c: nc });
+    }
+  }
+
+  return cells;
+}
+
+
+/*
+====================================================
+HIDDEN WORLD FUNCTIONS
+====================================================
+
+These functions check the real hidden world.
+
+The agent does not directly know pits or Wumpus.
+It only receives Breeze and Stench.
+*/
+
+function hasBreeze(r, c) {
+  for (let n of neighbors(r, c)) {
+    if (pits.has(key(n.r, n.c))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasStench(r, c) {
+  for (let n of neighbors(r, c)) {
+    if (wumpus.r === n.r && wumpus.c === n.c) {
+      return true;
+    }
+  }
+  return false;
+}
+
+
+/*
+====================================================
+AI LOGIC PART 1: TELL KNOWLEDGE BASE
+====================================================
+
+When the agent visits a cell, it adds facts and rules.
+
+Example:
+
+If agent is at [2,2], then that cell is safe:
+
+¬P_2_2
+¬W_2_2
+
+If there is no breeze at [2,2], nearby cells have no pit.
+
+If there is no stench at [2,2], nearby cells have no Wumpus.
+*/
+
+function tellKB(r, c) {
+  visited.add(key(r, c));
+  safe.add(key(r, c));
+
+  // Current cell is safe because agent is standing there
+  addClause([NOT(P(r, c))]);
+  addClause([NOT(W(r, c))]);
+
+  let near = neighbors(r, c);
+
+  /*
+  Breeze rule:
+  B_r_c means at least one nearby cell has a pit.
+  */
+  let pitList = near.map(n => P(n.r, n.c));
+  addClause([NOT(B(r, c)), ...pitList]);
+
+  for (let p of pitList) {
+    addClause([NOT(p), B(r, c)]);
+  }
+
+  /*
+  Stench rule:
+  S_r_c means at least one nearby cell has Wumpus.
+  */
+  let wumpusList = near.map(n => W(n.r, n.c));
+  addClause([NOT(S(r, c)), ...wumpusList]);
+
+  for (let w of wumpusList) {
+    addClause([NOT(w), S(r, c)]);
+  }
+
+  // Add actual percepts
+  if (hasBreeze(r, c)) {
+    addClause([B(r, c)]);
+    log("Breeze found at [" + r + "," + c + "]");
+  } else {
+    addClause([NOT(B(r, c))]);
+    log("No Breeze at [" + r + "," + c + "]");
+  }
+
+  if (hasStench(r, c)) {
+    addClause([S(r, c)]);
+    log("Stench found at [" + r + "," + c + "]");
+  } else {
+    addClause([NOT(S(r, c))]);
+    log("No Stench at [" + r + "," + c + "]");
+  }
+
+  inferSafeCells();
+}
+
+
+/*
+====================================================
+AI LOGIC PART 2: RESOLUTION REFUTATION
+====================================================
+
+To prove a query Q:
+
+1. Add opposite of Q into KB.
+2. Run resolution.
+3. If contradiction is found, Q is proven.
+
+Example:
+
+To prove ¬P_2_1:
+
+Add P_2_1 temporarily.
+If contradiction occurs, then ¬P_2_1 is true.
+*/
+
+function resolve(c1, c2) {
+  let answers = [];
+
+  for (let x of c1) {
+    let opposite = NOT(x);
+
+    if (c2.includes(opposite)) {
+      let newClause = [];
+
+      for (let a of c1) {
+        if (a !== x) newClause.push(a);
+      }
+
+      for (let b of c2) {
+        if (b !== opposite) newClause.push(b);
+      }
+
+      newClause = [...new Set(newClause)];
+
+      let tautology = false;
+
+      for (let item of newClause) {
+        if (newClause.includes(NOT(item))) {
+          tautology = true;
+        }
+      }
+
+      if (!tautology) {
+        answers.push(newClause);
+      }
+    }
+  }
+
+  return answers;
+}
+
+function entails(query) {
+  let clauses = KB.map(c => [...c]);
+
+  // Add opposite of query
+  clauses.push([NOT(query)]);
+
+  let seen = new Set();
+
+  for (let c of clauses) {
+    seen.add(c.sort().join("|"));
+  }
+
+  for (let loop = 0; loop < 300; loop++) {
+    let newClauses = [];
+
+    for (let i = 0; i < clauses.length; i++) {
+      for (let j = i + 1; j < clauses.length; j++) {
+        resolutionSteps++;
+
+        let result = resolve(clauses[i], clauses[j]);
+
+        for (let r of result) {
+          if (r.length === 0) {
+            return true;
+          }
+
+          let id = r.sort().join("|");
+
+          if (!seen.has(id)) {
+            seen.add(id);
+            newClauses.push(r);
+          }
+        }
+      }
+    }
+
+    if (newClauses.length === 0) {
+      return false;
+    }
+
+    clauses.push(...newClauses);
+  }
+
+  return false;
+}
+
+
+/*
+====================================================
+AI LOGIC PART 3: FIND SAFE CELLS
+====================================================
+
+A cell is safe if:
+
+¬Pit is proven
+AND
+¬Wumpus is proven
+*/
+
+function inferSafeCells() {
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+
+      let noPit = entails(NOT(P(r, c)));
+      let noWumpus = entails(NOT(W(r, c)));
+
+      if (noPit && noWumpus) {
+        safe.add(key(r, c));
+      }
+
+      let yesPit = entails(P(r, c));
+      let yesWumpus = entails(W(r, c));
+
+      if (yesPit || yesWumpus) {
+        danger.add(key(r, c));
+      }
+    }
+  }
+}
+
+
+/*
+====================================================
+GAME FUNCTIONS
+====================================================
+*/
+
+function randomCell() {
+  return {
+    r: Math.floor(Math.random() * rows) + 1,
+    c: Math.floor(Math.random() * cols) + 1
+  };
+}
+
+function startGame() {
+  rows = Number(document.getElementById("rows").value);
+  cols = Number(document.getElementById("cols").value);
+
+  pits.clear();
+  visited.clear();
+  safe.clear();
+  danger.clear();
+
+  KB = [];
+  resolutionSteps = 0;
+
+  document.getElementById("log").innerHTML = "";
+
+  // Random agent starting position
+  agent = randomCell();
+
+  // Random Wumpus position, but not on agent
+  do {
+    wumpus = randomCell();
+  } while (wumpus.r === agent.r && wumpus.c === agent.c);
+
+  // Random pits, but not on agent or Wumpus
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      if (r === agent.r && c === agent.c) continue;
+      if (r === wumpus.r && c === wumpus.c) continue;
+
+      if (Math.random() < 0.18) {
+        pits.add(key(r, c));
+      }
+    }
+  }
+
+  log("New game started.");
+  log("Agent randomly started at [" + agent.r + "," + agent.c + "]");
+
+  tellKB(agent.r, agent.c);
+  draw();
+}
+
+function moveAgent() {
+  let near = neighbors(agent.r, agent.c);
+
+  for (let n of near) {
+    let k = key(n.r, n.c);
+
+    if (safe.has(k) && !visited.has(k)) {
+      agent = { r: n.r, c: n.c };
+
+      log("Agent moved to safe cell [" + n.r + "," + n.c + "]");
+
+      tellKB(agent.r, agent.c);
+      draw();
+      return;
+    }
+  }
+
+  log("No safe unvisited neighbor found.");
+  draw();
+}
+
+
+/*
+====================================================
+DRAW BOARD
+====================================================
+*/
+
+function draw() {
+  let grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  grid.style.gridTemplateColumns = "repeat(" + cols + ", 80px)";
+
+  for (let r = rows; r >= 1; r--) {
+    for (let c = 1; c <= cols; c++) {
+      let div = document.createElement("div");
+      div.className = "cell";
+
+      let k = key(r, c);
+
+      if (safe.has(k)) {
+        div.classList.add("safe");
+      }
+
+      if (danger.has(k)) {
+        div.classList.add("danger");
+      }
+
+      if (agent.r === r && agent.c === c) {
+        div.className = "cell agent";
+      }
+
+      let text = "[" + r + "," + c + "]";
+
+      if (agent.r === r && agent.c === c) {
+        text += "\nAgent";
+      }
+
+      if (visited.has(k)) {
+        if (hasBreeze(r, c)) text += "\nBreeze";
+        if (hasStench(r, c)) text += "\nStench";
+
+        if (!hasBreeze(r, c) && !hasStench(r, c)) {
+          text += "\nClear";
+        }
+      }
+
+      div.textContent = text;
+      grid.appendChild(div);
+    }
+  }
+
+  updatePanel();
+}
+
+function updatePanel() {
+  document.getElementById("agentPos").textContent =
+    "[" + agent.r + "," + agent.c + "]";
+
+  let p = [];
+
+  if (hasBreeze(agent.r, agent.c)) p.push("Breeze");
+  if (hasStench(agent.r, agent.c)) p.push("Stench");
+
+  if (p.length === 0) p.push("None");
+
+  document.getElementById("percepts").textContent = p.join(", ");
+  document.getElementById("steps").textContent = resolutionSteps;
+  document.getElementById("kbSize").textContent = KB.length;
+}
+
+function log(msg) {
+  let box = document.getElementById("log");
+  box.innerHTML += msg + "<br>";
+  box.scrollTop = box.scrollHeight;
+}
+
+// Start one game when page opens
+startGame();
+</script>
+
+</body>
+</html>
